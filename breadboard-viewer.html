@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Breadboard Viewer</title>
+  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+  <script src="https://d3js.org/d3.v7.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .hole {
+      cursor: pointer;
+      transition: fill 0.15s ease;
+    }
+    .hole:hover {
+      stroke: #3b82f6;
+      stroke-width: 2;
+    }
+    .hole-highlight {
+      fill: #fbbf24 !important;
+    }
+    .wire-path {
+      fill: none;
+      stroke-width: 3;
+      stroke-linecap: round;
+      pointer-events: stroke;
+    }
+    .wire-path:hover {
+      stroke-width: 5;
+      filter: brightness(1.2);
+    }
+  </style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen">
+  <div x-data="breadboardApp()" x-init="init()" class="container mx-auto p-4">
+    <!-- Header -->
+    <header class="mb-6">
+      <h1 class="text-2xl font-bold text-white mb-2">🔌 Breadboard Viewer</h1>
+      <p class="text-gray-400 text-sm">JSONデータを貼り付けてブレッドボードを可視化</p>
+    </header>
+
+    <div class="flex flex-col lg:flex-row gap-6">
+      <!-- JSON Input Panel -->
+      <div class="lg:w-1/3 space-y-4">
+        <div class="bg-gray-800 rounded-lg p-4">
+          <div class="flex justify-between items-center mb-2">
+            <label class="text-sm font-medium text-gray-300">JSON Data</label>
+            <button
+              @click="loadSample()"
+              class="text-xs bg-blue-600 hover:bg-blue-700 px-3 py-1 rounded transition"
+            >
+              サンプル読み込み
+            </button>
+          </div>
+          <textarea
+            x-model="jsonInput"
+            @input="parseJson()"
+            class="w-full h-96 bg-gray-900 text-green-400 font-mono text-sm p-3 rounded border border-gray-700 focus:border-blue-500 focus:outline-none resize-none"
+            placeholder="JSONを貼り付けてください..."
+          ></textarea>
+
+          <!-- Error Display -->
+          <div x-show="error" x-text="error" class="mt-2 text-red-400 text-sm"></div>
+
+          <!-- Stats -->
+          <div x-show="boardData" class="mt-3 text-xs text-gray-500 space-y-1">
+            <div>ボード: <span x-text="boardData?.board?.name || 'Unnamed'" class="text-gray-300"></span></div>
+            <div>サイズ: <span x-text="boardData?.board?.rows || 0" class="text-gray-300"></span>行 × <span x-text="(boardData?.board?.cols?.filter(c => c.id) || []).length" class="text-gray-300"></span>列</div>
+            <div>ジャンパー: <span x-text="boardData?.wires?.length || 0" class="text-gray-300"></span>本</div>
+          </div>
+        </div>
+
+        <!-- Legend -->
+        <div class="bg-gray-800 rounded-lg p-4">
+          <h3 class="text-sm font-medium text-gray-300 mb-3">凡例</h3>
+          <div class="space-y-2 text-xs">
+            <div class="flex items-center gap-2">
+              <div class="w-4 h-4 rounded-full bg-gray-600 border-2 border-gray-500"></div>
+              <span class="text-gray-400">通常の穴</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="w-4 h-4 rounded-full bg-red-700 border-2 border-red-500"></div>
+              <span class="text-gray-400">電源レール (+)</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="w-4 h-4 rounded-full bg-blue-700 border-2 border-blue-500"></div>
+              <span class="text-gray-400">電源レール (-)</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <div class="w-4 h-4 rounded-full bg-yellow-400"></div>
+              <span class="text-gray-400">ホバー時のハイライト（接続箇所）</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Breadboard Display -->
+      <div class="lg:w-2/3 bg-gray-800 rounded-lg p-4 flex flex-col">
+        <!-- Zoom Controls -->
+        <div class="flex items-center gap-3 mb-3 text-sm">
+          <span class="text-gray-400">ズーム:</span>
+          <button
+            @click="zoom = Math.max(0.25, zoom - 0.25)"
+            class="w-8 h-8 bg-gray-700 hover:bg-gray-600 rounded flex items-center justify-center transition"
+            :disabled="zoom <= 0.25"
+          >−</button>
+          <input
+            type="range"
+            min="0.25"
+            max="3"
+            step="0.25"
+            x-model="zoom"
+            class="w-24 accent-blue-500"
+          >
+          <button
+            @click="zoom = Math.min(3, zoom + 0.25)"
+            class="w-8 h-8 bg-gray-700 hover:bg-gray-600 rounded flex items-center justify-center transition"
+            :disabled="zoom >= 3"
+          >+</button>
+          <span class="text-gray-300 w-12" x-text="Math.round(zoom * 100) + '%'"></span>
+          <button
+            @click="zoom = 1"
+            class="text-xs text-gray-400 hover:text-gray-200 transition"
+          >リセット</button>
+        </div>
+
+        <!-- SVG Container -->
+        <div class="overflow-auto flex-1" style="max-height: 70vh;">
+          <div
+            id="breadboard-container"
+            class="min-w-fit origin-top-left"
+            :style="'transform: scale(' + zoom + '); transform-origin: top left;'"
+          >
+            <svg id="breadboard-svg"></svg>
+          </div>
+        </div>
+        <div x-show="!boardData" class="text-center text-gray-500 py-20">
+          JSONデータを入力するとここにブレッドボードが表示されます
+        </div>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <footer class="mt-8 text-center text-gray-600 text-xs">
+      マウスを穴に乗せると、接続されている穴がハイライトされます
+    </footer>
+  </div>
+
+  <script>
+    function breadboardApp() {
+      return {
+        jsonInput: '',
+        boardData: null,
+        error: null,
+        holePositions: new Map(), // 穴の座標を保持
+        connectionGroups: new Map(), // 接続グループを保持
+        zoom: 1.0, // ズーム倍率
+
+        // 定数
+        config: {
+          holeRadius: 6,
+          holeSpacing: 20,
+          gapWidth: 30,
+          rowLabelWidth: 30,
+          colLabelHeight: 25,
+          padding: 20,
+        },
+
+        init() {
+          // 初期状態では何も表示しない
+        },
+
+        loadSample() {
+          const sample = {
+            "board": {
+              "name": "XIAO ESP32-C3 Lチカ回路",
+              "rows": 20,
+              "cols": [
+                { "id": "+", "type": "power", "label": "+" },
+                { "id": "-", "type": "power", "label": "-" },
+                { "type": "gap" },
+                { "id": "a", "type": "signal", "group": "L" },
+                { "id": "b", "type": "signal", "group": "L" },
+                { "id": "c", "type": "signal", "group": "L" },
+                { "id": "d", "type": "signal", "group": "L" },
+                { "id": "e", "type": "signal", "group": "L" },
+                { "type": "gap" },
+                { "id": "f", "type": "signal", "group": "R" },
+                { "id": "g", "type": "signal", "group": "R" },
+                { "id": "h", "type": "signal", "group": "R" },
+                { "id": "i", "type": "signal", "group": "R" },
+                { "id": "j", "type": "signal", "group": "R" },
+                { "type": "gap" },
+                { "id": "+2", "type": "power", "label": "+" },
+                { "id": "-2", "type": "power", "label": "-" }
+              ]
+            },
+            "componentTypes": {
+              "mcu": { "color": "#22c55e", "pinsConnected": false },
+              "led": { "color": "#ef4444", "pinsConnected": true },
+              "resistor": { "color": "#a78bfa", "pinsConnected": true },
+              "capacitor": { "color": "#22d3ee", "pinsConnected": true },
+              "switch": { "color": "#f59e0b", "pinsConnected": true }
+            },
+            "components": [
+              {
+                "type": "mcu",
+                "name": "XIAO ESP32-C3",
+                "pins": ["d1", "d2", "d3", "d4", "d5", "d6", "d7", "g1", "g2", "g3", "g4", "g5", "g6", "g7"]
+              },
+              { "type": "resistor", "name": "330Ω", "pins": ["e10", "f10"] },
+              { "type": "led", "name": "Red LED", "pins": ["h10", "h11"] }
+            ],
+            "wires": [
+              { "from": "a3", "to": "a10", "color": "#22c55e", "label": "D2 (GPIO4)" },
+              { "from": "j11", "to": "-2:11", "color": "#64748b", "label": "LED→GND" },
+              { "from": "j2", "to": "-2:2", "color": "#3b82f6", "label": "GND" }
+            ]
+          };
+          this.jsonInput = JSON.stringify(sample, null, 2);
+          this.parseJson();
+        },
+
+        parseJson() {
+          this.error = null;
+          if (!this.jsonInput.trim()) {
+            this.boardData = null;
+            this.clearBoard();
+            return;
+          }
+
+          try {
+            const data = JSON.parse(this.jsonInput);
+            if (!data.board || !data.board.cols || !data.board.rows) {
+              throw new Error('board.cols と board.rows が必要です');
+            }
+            this.boardData = data;
+            this.$nextTick(() => this.renderBoard());
+          } catch (e) {
+            this.error = `パースエラー: ${e.message}`;
+            this.boardData = null;
+            this.clearBoard();
+          }
+        },
+
+        clearBoard() {
+          d3.select('#breadboard-svg').selectAll('*').remove();
+        },
+
+        renderBoard() {
+          const svg = d3.select('#breadboard-svg');
+          svg.selectAll('*').remove();
+          this.holePositions.clear();
+          this.connectionGroups.clear();
+
+          const { board, wires = [], components = [] } = this.boardData;
+          const { holeRadius, holeSpacing, gapWidth, rowLabelWidth, colLabelHeight, padding } = this.config;
+
+          // 列の位置を計算
+          const colPositions = [];
+          let currentX = padding + rowLabelWidth;
+
+          board.cols.forEach((col, i) => {
+            if (col.type === 'gap') {
+              currentX += gapWidth;
+              colPositions.push({ ...col, x: null, index: i });
+            } else {
+              colPositions.push({ ...col, x: currentX, index: i });
+              currentX += holeSpacing;
+            }
+          });
+
+          const width = currentX + padding;
+          const height = padding + colLabelHeight + (board.rows * holeSpacing) + padding;
+
+          svg.attr('width', width).attr('height', height);
+
+          // 背景
+          svg.append('rect')
+            .attr('width', width)
+            .attr('height', height)
+            .attr('fill', '#1e293b')
+            .attr('rx', 8);
+
+          // 接続グループを構築
+          this.buildConnectionGroups(board);
+
+          // 列ラベル
+          const colsWithPos = colPositions.filter(c => c.x !== null);
+          svg.selectAll('.col-label')
+            .data(colsWithPos)
+            .enter()
+            .append('text')
+            .attr('class', 'col-label')
+            .attr('x', d => d.x)
+            .attr('y', padding + colLabelHeight - 8)
+            .attr('text-anchor', 'middle')
+            .attr('fill', d => {
+              if (d.type === 'power') return d.label === '+' ? '#ef4444' : '#3b82f6';
+              return '#94a3b8';
+            })
+            .attr('font-size', '10px')
+            .attr('font-family', 'monospace')
+            .text(d => d.label || d.id);
+
+          // 行ラベルと穴を描画
+          for (let row = 1; row <= board.rows; row++) {
+            const y = padding + colLabelHeight + (row - 1) * holeSpacing + holeSpacing / 2;
+
+            // 行ラベル
+            svg.append('text')
+              .attr('x', padding + rowLabelWidth - 8)
+              .attr('y', y + 4)
+              .attr('text-anchor', 'end')
+              .attr('fill', '#64748b')
+              .attr('font-size', '9px')
+              .attr('font-family', 'monospace')
+              .text(row);
+
+            // 穴を描画
+            colsWithPos.forEach(col => {
+              const holeId = `${col.id}:${row}`;
+              const simpleHoleId = `${col.id}${row}`;
+              this.holePositions.set(holeId, { x: col.x, y, col: col.id, row, type: col.type, group: col.group, label: col.label });
+              this.holePositions.set(simpleHoleId, { x: col.x, y, col: col.id, row, type: col.type, group: col.group, label: col.label });
+
+              const fillColor = col.type === 'power'
+                ? (col.label === '+' ? '#7f1d1d' : '#1e3a8a')
+                : '#374151';
+
+              const strokeColor = col.type === 'power'
+                ? (col.label === '+' ? '#dc2626' : '#2563eb')
+                : '#6b7280';
+
+              svg.append('circle')
+                .attr('class', 'hole')
+                .attr('cx', col.x)
+                .attr('cy', y)
+                .attr('r', holeRadius)
+                .attr('fill', fillColor)
+                .attr('stroke', strokeColor)
+                .attr('stroke-width', 1.5)
+                .attr('data-hole-id', holeId)
+                .attr('data-col', col.id)
+                .attr('data-row', row)
+                .attr('data-type', col.type)
+                .attr('data-group', col.group || '')
+                .on('mouseenter', (event) => this.highlightConnected(event.target))
+                .on('mouseleave', () => this.clearHighlight());
+            });
+          }
+
+          // コンポーネントを描画（マーカーとして）
+          components.forEach(comp => {
+            this.renderComponent(svg, comp);
+          });
+
+          // ワイヤーを描画
+          wires.forEach(wire => {
+            this.renderWire(svg, wire);
+          });
+        },
+
+        buildConnectionGroups(board) {
+          // 電源レールは縦方向に全接続
+          // シグナルは同じ行の同じgroupで接続
+          const powerCols = board.cols.filter(c => c.type === 'power').map(c => c.id);
+          const signalGroups = {};
+
+          board.cols.forEach(col => {
+            if (col.type === 'signal' && col.group) {
+              if (!signalGroups[col.group]) signalGroups[col.group] = [];
+              signalGroups[col.group].push(col.id);
+            }
+          });
+
+          // 電源レール: 同じ列の全行が接続
+          powerCols.forEach(colId => {
+            const groupKey = `power_${colId}`;
+            const members = [];
+            for (let row = 1; row <= board.rows; row++) {
+              members.push(`${colId}:${row}`);
+            }
+            this.connectionGroups.set(groupKey, members);
+          });
+
+          // シグナル: 同じ行の同じグループが接続
+          for (let row = 1; row <= board.rows; row++) {
+            Object.entries(signalGroups).forEach(([groupName, cols]) => {
+              const groupKey = `signal_${groupName}_${row}`;
+              const members = cols.map(colId => `${colId}:${row}`);
+              this.connectionGroups.set(groupKey, members);
+            });
+          }
+        },
+
+        getConnectedHoles(holeId) {
+          const connected = new Set();
+          const normalizedId = this.normalizeHoleId(holeId);
+          connected.add(normalizedId);
+
+          // 電源レールのIDかどうかを判定
+          const isPowerRail = (hole) => {
+            const pos = this.holePositions.get(hole);
+            return pos?.type === 'power';
+          };
+
+          // 開始点が電源レールかどうか
+          const startedFromPower = isPowerRail(normalizedId);
+
+          // ボード内部接続を追加するヘルパー
+          const addInternalConnections = (hole) => {
+            this.connectionGroups.forEach((members) => {
+              if (members.includes(hole)) {
+                members.forEach(m => connected.add(m));
+              }
+            });
+          };
+
+          // 初期穴の内部接続を追加
+          addInternalConnections(normalizedId);
+
+          // 電源レールから開始した場合: レール全体 + 直接接続のワイヤー先のみ
+          if (startedFromPower) {
+            // 同じ種類の電源レール同士の接続を先に追跡（GND-GND、VCC-VCCなど）
+            let powerChanged = true;
+            while (powerChanged) {
+              powerChanged = false;
+              if (this.boardData.wires) {
+                this.boardData.wires.forEach(wire => {
+                  const fromNorm = this.normalizeHoleId(wire.from);
+                  const toNorm = this.normalizeHoleId(wire.to);
+
+                  // 電源レール同士の接続
+                  if (connected.has(fromNorm) && isPowerRail(toNorm) && !connected.has(toNorm)) {
+                    connected.add(toNorm);
+                    addInternalConnections(toNorm);
+                    powerChanged = true;
+                  }
+                  if (connected.has(toNorm) && isPowerRail(fromNorm) && !connected.has(fromNorm)) {
+                    connected.add(fromNorm);
+                    addInternalConnections(fromNorm);
+                    powerChanged = true;
+                  }
+                });
+              }
+            }
+
+            // 電源レールから出ているワイヤーの先（信号線）を追加
+            if (this.boardData.wires) {
+              this.boardData.wires.forEach(wire => {
+                const fromNorm = this.normalizeHoleId(wire.from);
+                const toNorm = this.normalizeHoleId(wire.to);
+
+                if (connected.has(fromNorm) && !isPowerRail(toNorm)) {
+                  connected.add(toNorm);
+                  addInternalConnections(toNorm);
+                }
+                if (connected.has(toNorm) && !isPowerRail(fromNorm)) {
+                  connected.add(fromNorm);
+                  addInternalConnections(fromNorm);
+                }
+              });
+            }
+            return connected;
+          }
+
+          // 信号線から開始した場合: 電源レールで追跡を止める
+          let changed = true;
+          let iterations = 0;
+          const maxIterations = 100;
+
+          while (changed && iterations < maxIterations) {
+            changed = false;
+            iterations++;
+            const currentSize = connected.size;
+
+            // ワイヤーによる接続
+            if (this.boardData.wires) {
+              this.boardData.wires.forEach(wire => {
+                const fromNorm = this.normalizeHoleId(wire.from);
+                const toNorm = this.normalizeHoleId(wire.to);
+
+                if (connected.has(fromNorm) && !connected.has(toNorm)) {
+                  connected.add(toNorm);
+                  // 電源レールに到達したら追跡を止める
+                  if (!isPowerRail(toNorm)) {
+                    addInternalConnections(toNorm);
+                  }
+                }
+                if (connected.has(toNorm) && !connected.has(fromNorm)) {
+                  connected.add(fromNorm);
+                  if (!isPowerRail(fromNorm)) {
+                    addInternalConnections(fromNorm);
+                  }
+                }
+              });
+            }
+
+            // コンポーネントによる接続（抵抗、LEDなど）
+            if (this.boardData.components) {
+              const types = this.boardData.componentTypes || {};
+              this.boardData.components.forEach(comp => {
+                if (!comp.pins || comp.pins.length < 2) return;
+
+                const typeInfo = types[comp.type] || {};
+                if (typeInfo.pinsConnected === false) return;
+
+                const normalizedPins = comp.pins.map(p => this.normalizeHoleId(p));
+                const hasConnection = normalizedPins.some(p => connected.has(p));
+
+                if (hasConnection) {
+                  normalizedPins.forEach(p => {
+                    if (!connected.has(p)) {
+                      connected.add(p);
+                      if (!isPowerRail(p)) {
+                        addInternalConnections(p);
+                      }
+                    }
+                  });
+                }
+              });
+            }
+
+            if (connected.size > currentSize) {
+              changed = true;
+            }
+          }
+
+          return connected;
+        },
+
+        normalizeHoleId(id) {
+          // "a5" -> "a:5", "+:5" -> "+:5" のように正規化
+          if (id.includes(':')) return id;
+          const match = id.match(/^([a-zA-Z+\-]+\d*)(\d+)$/);
+          if (match) {
+            // "+5" -> "+:5", "a5" -> "a:5"
+            const colPart = match[1].replace(/\d+$/, ''); // 末尾の数字を除去
+            const rowPart = id.replace(colPart, '');
+            return `${colPart}:${rowPart}`;
+          }
+          return id;
+        },
+
+        highlightConnected(element) {
+          const holeId = element.getAttribute('data-hole-id');
+          const connected = this.getConnectedHoles(holeId);
+
+          d3.selectAll('.hole').each(function() {
+            const thisId = this.getAttribute('data-hole-id');
+            if (connected.has(thisId)) {
+              d3.select(this).classed('hole-highlight', true);
+            }
+          });
+        },
+
+        clearHighlight() {
+          d3.selectAll('.hole').classed('hole-highlight', false);
+        },
+
+        renderComponent(svg, comp) {
+          if (!comp.pins || comp.pins.length === 0) return;
+
+          // コンポーネントの範囲を計算
+          const positions = comp.pins.map(p => this.holePositions.get(p)).filter(Boolean);
+          if (positions.length === 0) return;
+
+          const minX = Math.min(...positions.map(p => p.x)) - 8;
+          const maxX = Math.max(...positions.map(p => p.x)) + 8;
+          const minY = Math.min(...positions.map(p => p.y)) - 8;
+          const maxY = Math.max(...positions.map(p => p.y)) + 8;
+
+          // 背景矩形
+          svg.append('rect')
+            .attr('x', minX)
+            .attr('y', minY)
+            .attr('width', maxX - minX)
+            .attr('height', maxY - minY)
+            .attr('fill', this.getComponentColor(comp.type))
+            .attr('fill-opacity', 0.3)
+            .attr('stroke', this.getComponentColor(comp.type))
+            .attr('stroke-width', 1)
+            .attr('rx', 3);
+
+          // ラベル
+          if (comp.name || comp.type) {
+            svg.append('text')
+              .attr('x', (minX + maxX) / 2)
+              .attr('y', minY - 3)
+              .attr('text-anchor', 'middle')
+              .attr('fill', '#94a3b8')
+              .attr('font-size', '8px')
+              .text(comp.name || comp.type);
+          }
+        },
+
+        getComponentColor(type) {
+          // componentTypesから色を取得、なければデフォルト
+          const types = this.boardData?.componentTypes || {};
+          if (types[type]?.color) {
+            return types[type].color;
+          }
+          // フォールバック
+          const defaultColors = {
+            'led': '#ef4444',
+            'resistor': '#a78bfa',
+            'capacitor': '#22d3ee',
+            'mcu': '#22c55e',
+            'ic': '#f59e0b',
+            'default': '#6b7280'
+          };
+          return defaultColors[type] || defaultColors.default;
+        },
+
+        renderWire(svg, wire) {
+          const fromPos = this.holePositions.get(wire.from) || this.holePositions.get(this.normalizeHoleId(wire.from));
+          const toPos = this.holePositions.get(wire.to) || this.holePositions.get(this.normalizeHoleId(wire.to));
+
+          if (!fromPos || !toPos) {
+            console.warn(`Wire position not found: ${wire.from} -> ${wire.to}`);
+            return;
+          }
+
+          const color = wire.color || '#f59e0b';
+
+          // ベジェ曲線でワイヤーを描画
+          const midY = (fromPos.y + toPos.y) / 2;
+          const controlOffset = Math.abs(toPos.y - fromPos.y) * 0.3 + 20;
+
+          const path = `M ${fromPos.x} ${fromPos.y}
+                        C ${fromPos.x} ${fromPos.y + controlOffset},
+                          ${toPos.x} ${toPos.y - controlOffset},
+                          ${toPos.x} ${toPos.y}`;
+
+          svg.append('path')
+            .attr('class', 'wire-path')
+            .attr('d', path)
+            .attr('stroke', color)
+            .attr('data-from', wire.from)
+            .attr('data-to', wire.to);
+
+          // ワイヤーラベル
+          if (wire.label) {
+            const labelX = (fromPos.x + toPos.x) / 2 + 15;
+            const labelY = (fromPos.y + toPos.y) / 2;
+
+            svg.append('text')
+              .attr('x', labelX)
+              .attr('y', labelY)
+              .attr('fill', color)
+              .attr('font-size', '8px')
+              .attr('font-family', 'monospace')
+              .text(wire.label);
+          }
+        }
+      };
+    }
+  </script>
+</body>
+</html>
